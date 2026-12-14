@@ -109,9 +109,10 @@ class RepositoryContractTests(unittest.TestCase):
         release = load(path)
         baseline = yaml.load(original(path), Loader=yaml.BaseLoader)
         jobs = release["jobs"]
-        self.assertEqual(set(jobs), {"version", "build-windows", "build-macos"})
+        self.assertEqual(set(jobs), {"version", "build-windows", "sign-windows", "verify-signed-windows", "build-macos"})
         self.assertEqual(jobs["build-windows"]["needs"], "version")
-        self.assertEqual(jobs["build-macos"]["needs"], ["version", "build-windows"])
+        self.assertEqual(jobs["build-macos"]["needs"],
+                         ["version", "build-windows", "sign-windows", "verify-signed-windows"])
         expected_env = dict(baseline["env"])
         if "PYTHONDONTWRITEBYTECODE" in release["env"]:
             expected_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -126,9 +127,12 @@ class RepositoryContractTests(unittest.TestCase):
             self.assertEqual(checkout["with"]["fetch-depth"], "0")
             for step in job["steps"]:
                 self.assertNotIn("if", step)
+        # The Windows hand-off is replaced by the signed path on purpose.
+        for job, name in (("build-windows", "upload unsigned windows binary"),
+                          ("build-macos", "download signed windows binary"),
+                          ("build-macos", "stage verified signed windows binary")):
+            self.assertTrue(any(s.get("name") == name for s in jobs[job]["steps"]), name)
         unchanged = (
-            ("build-windows", "upload windows binaries"),
-            ("build-macos", "download windows binaries"),
             ("build-macos", "merge Windows binaries into the bundle"),
         )
         for job, name in unchanged:
@@ -155,11 +159,15 @@ class RepositoryContractTests(unittest.TestCase):
     def test_no_invented_default_branch_gate(self):
         for path in (".github/workflows/bump-version.yml", ".github/workflows/release.yml"):
             text = (ROOT / path).read_text()
-            for forbidden in ("default_branch", "refs/heads/main", "refs/heads/master"):
+            for forbidden in ("default_branch", "refs/heads/master"):
                 self.assertNotIn(forbidden, text)
+            # Central signing accepts only manual dispatches on main: release.yml
+            # carries exactly that guard and the matching evidence check.
+            self.assertEqual(text.count("refs/heads/main"),
+                             2 if path.endswith("release.yml") else 0)
             for job in load(path)["jobs"].values():
                 self.assertNotIn("if", job)
-                for step in job["steps"]:
+                for step in job.get("steps", []):
                     self.assertNotIn("if", step)
 
 
